@@ -98,7 +98,8 @@ async fn cmd_deploy(
 
 async fn cmd_build(args: cli::BuildArgs, cfg: config::Config) -> Result<()> {
     let project_type = project::detect_project_type(std::path::Path::new("."));
-    pipeline::build::run_build(&cfg, &project_type, args.platform.as_deref()).await
+    pipeline::build::run_build(&cfg, &project_type, args.platform.as_deref()).await?;
+    Ok(())
 }
 
 async fn cmd_upload(args: cli::UploadArgs, cfg: config::Config, db: &db::Database) -> Result<()> {

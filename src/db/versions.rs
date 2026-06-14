@@ -129,3 +129,35 @@ pub fn prune_versions(conn: &Connection, target: &str, max_keep: usize) -> Resul
     )?;
     Ok(())
 }
+
+pub fn list_successful_versions(
+    conn: &Connection,
+    target: &str,
+    limit: usize,
+) -> Result<Vec<VersionRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT v.target_server, v.version_tag, v.artifact_hash, v.remote_path, v.deploy_id, v.is_current, v.created_at
+         FROM versions v
+         INNER JOIN deployments d ON v.deploy_id = d.deploy_id
+         WHERE v.target_server = ?1 AND d.status = 'success'
+         ORDER BY v.created_at DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![target, limit as i64], |row| {
+        Ok(VersionRecord {
+            target_server: row.get(0)?,
+            version_tag: row.get(1)?,
+            artifact_hash: row.get(2)?,
+            remote_path: row.get(3)?,
+            deploy_id: row.get(4)?,
+            is_current: row.get::<_, i32>(5)? != 0,
+            created_at: row.get(6)?,
+        })
+    })?;
+
+    let mut versions = Vec::new();
+    for row in rows {
+        versions.push(row?);
+    }
+    Ok(versions)
+}

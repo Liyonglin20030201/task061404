@@ -17,25 +17,16 @@ pub async fn perform_rollback(
         match db.get_version_by_tag(target, tag)? {
             Some(r) => r,
             None => {
-                let available = db.list_versions(target)?;
-                let recent: Vec<_> = available.iter().take(5).collect();
-                if recent.is_empty() {
-                    anyhow::bail!(
-                        "Version '{}' not found for server '{}', and no other versions are available.",
-                        tag, target
-                    );
-                } else {
-                    eprintln!("Error: version '{}' not found for server '{}'.", tag, target);
-                    eprintln!("\nAvailable versions (most recent first):");
+                println!("Error: version '{}' not found for server '{}'.", tag, target);
+                let recent = db.list_successful_versions(target, 5)?;
+                if !recent.is_empty() {
+                    println!("\nRecent successful versions:");
                     for v in &recent {
                         let marker = if v.is_current { " (current)" } else { "" };
-                        eprintln!("  {} - {}{}", v.version_tag, v.created_at, marker);
+                        println!("  {} - {}{}", v.version_tag, v.created_at, marker);
                     }
-                    anyhow::bail!(
-                        "Version '{}' not found. Use one of the versions listed above, or run `deployer rollback --target {} --list` to see all.",
-                        tag, target
-                    );
                 }
+                anyhow::bail!("Rollback aborted.");
             }
         }
     } else {

@@ -30,9 +30,16 @@ pub async fn run_build(
     }
 
     tracing::info!("Building: {}", command);
+
+    // Remove old build artifacts BEFORE building so that a failed build
+    // cannot leave stale output from a prior run for the pipeline to pick up.
+    let build_dir = Path::new(&config.project.build_dir);
+    if build_dir.exists() {
+        std::fs::remove_dir_all(build_dir)?;
+    }
+
     process::run_command_checked(&command, &env).await?;
 
-    let build_dir = Path::new(&config.project.build_dir);
     if !build_dir.exists() {
         return Err(DeployError::ArtifactsMissing {
             path: config.project.build_dir.clone(),
@@ -40,7 +47,6 @@ pub async fn run_build(
         .into());
     }
 
-    // Verify the build directory is non-empty (stale empty dirs shouldn't pass)
     let has_files = std::fs::read_dir(build_dir)?
         .filter_map(|e| e.ok())
         .any(|e| e.path().is_file());

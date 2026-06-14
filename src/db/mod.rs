@@ -82,6 +82,11 @@ impl Database {
         versions::list_versions(&conn, target)
     }
 
+    pub fn list_successful_versions(&self, target: &str, limit: usize) -> Result<Vec<VersionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        versions::list_successful_versions(&conn, target, limit)
+    }
+
     pub fn get_previous_version(&self, target: &str) -> Result<Option<VersionRecord>> {
         let conn = self.conn.lock().unwrap();
         versions::get_previous_version(&conn, target)
