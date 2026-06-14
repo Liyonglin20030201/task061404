@@ -71,6 +71,39 @@ pub enum DeployError {
     #[error("Failed to decrypt keystore: wrong password or corrupted data")]
     KeystoreDecryptFailed,
 
+    #[error("Template variable unresolved: {name} (source: {source})")]
+    TemplateUnresolved { name: String, source: String },
+
+    #[error("Template vars file not found: {path}")]
+    TemplateVarsFileNotFound { path: String },
+
+    #[error("Template resolution error: {reason}")]
+    TemplateError { reason: String },
+
+    #[error("Blue-green switch failed: {reason}")]
+    BlueGreenSwitchFailed { reason: String },
+
+    #[error("Blue-green state corrupted: {reason}")]
+    BlueGreenStateCorrupted { reason: String },
+
+    #[error("Multi-server deployment failed: {summary}")]
+    MultiServerFailure { summary: String },
+
+    #[error("Approval required: deployment {deploy_id} is pending ({approved}/{required} approvers)")]
+    ApprovalPending { deploy_id: String, approved: u32, required: u32 },
+
+    #[error("Approval timed out for deployment {deploy_id}")]
+    ApprovalTimedOut { deploy_id: String },
+
+    #[error("Deployment {deploy_id} was rejected by {rejector}")]
+    ApprovalRejected { deploy_id: String, rejector: String },
+
+    #[error("Cannot resume deployment {deploy_id}: status is {status}")]
+    ApprovalInvalidResume { deploy_id: String, status: String },
+
+    #[error("Approver '{approver}' is not in the allowed approvers list")]
+    ApproverNotAllowed { approver: String },
+
     #[error("Database error: {0}")]
     Database(#[from] rusqlite::Error),
 

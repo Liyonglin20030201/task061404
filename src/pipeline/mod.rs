@@ -3,6 +3,7 @@ pub mod context;
 pub mod deps;
 pub mod env_check;
 pub mod health;
+pub mod parallel;
 pub mod restart;
 pub mod scan;
 pub mod upload;

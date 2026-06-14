@@ -9,4 +9,7 @@ pub mod pipeline;
 pub mod project;
 pub mod remote;
 pub mod rollback;
+pub mod template;
 pub mod util;
+pub mod blue_green;
+pub mod approval;

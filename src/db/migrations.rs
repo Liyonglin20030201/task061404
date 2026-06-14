@@ -70,5 +70,51 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         )?;
     }
 
+    if current_version < 2 {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS blue_green_state (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_name    TEXT NOT NULL UNIQUE,
+                active_env      TEXT NOT NULL DEFAULT 'blue',
+                last_switch_at  TEXT,
+                last_deploy_id  TEXT,
+                updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS approvals (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                deploy_id       TEXT NOT NULL UNIQUE,
+                project_name    TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'pending',
+                required_count  INTEGER NOT NULL DEFAULT 1,
+                approved_count  INTEGER NOT NULL DEFAULT 0,
+                rejected_count  INTEGER NOT NULL DEFAULT 0,
+                artifact_hash   TEXT NOT NULL DEFAULT '',
+                config_snapshot TEXT,
+                requested_at    TEXT NOT NULL DEFAULT (datetime('now')),
+                timeout_at      TEXT NOT NULL,
+                resolved_at     TEXT,
+                created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS approval_actions (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                deploy_id       TEXT NOT NULL,
+                approver        TEXT NOT NULL,
+                action          TEXT NOT NULL,
+                comment         TEXT,
+                created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (deploy_id) REFERENCES approvals(deploy_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+            CREATE INDEX IF NOT EXISTS idx_approval_actions_deploy ON approval_actions(deploy_id);
+
+            INSERT INTO schema_version (version) VALUES (2);
+            ",
+        )?;
+    }
+
     Ok(())
 }

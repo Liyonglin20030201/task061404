@@ -41,6 +41,12 @@ pub enum Command {
     Check(CheckArgs),
     /// Show detected project info
     Info,
+    /// Approve a pending deployment
+    Approve(ApproveArgs),
+    /// Reject a pending deployment
+    Reject(RejectArgs),
+    /// Show blue-green deployment status
+    BlueGreenStatus,
 }
 
 #[derive(Args)]
@@ -51,8 +57,16 @@ pub struct InitArgs {
 
 #[derive(Args)]
 pub struct DeployArgs {
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "")]
     pub target: String,
+
+    /// Deploy to a named server group
+    #[arg(long)]
+    pub target_group: Option<String>,
+
+    /// Failure strategy for multi-server deploys
+    #[arg(long, default_value = "fail-fast")]
+    pub fail_strategy: String,
 
     #[arg(long)]
     pub skip_build: bool,
@@ -65,6 +79,14 @@ pub struct DeployArgs {
 
     #[arg(long)]
     pub tag: Option<String>,
+
+    /// Require approval before deploying to remote
+    #[arg(long)]
+    pub require_approval: bool,
+
+    /// Resume a previously-approved deployment
+    #[arg(long)]
+    pub resume: Option<String>,
 }
 
 #[derive(Args)]
@@ -150,4 +172,32 @@ pub enum KeysAction {
 pub struct CheckArgs {
     #[arg(long)]
     pub remote: bool,
+}
+
+#[derive(Args)]
+pub struct ApproveArgs {
+    /// Deployment ID to approve
+    pub deploy_id: String,
+
+    /// Approver identity
+    #[arg(long, env = "DEPLOYER_USER")]
+    pub approver: String,
+
+    /// Optional comment
+    #[arg(long)]
+    pub comment: Option<String>,
+}
+
+#[derive(Args)]
+pub struct RejectArgs {
+    /// Deployment ID to reject
+    pub deploy_id: String,
+
+    /// Rejector identity
+    #[arg(long, env = "DEPLOYER_USER")]
+    pub approver: String,
+
+    /// Rejection reason
+    #[arg(long)]
+    pub reason: Option<String>,
 }

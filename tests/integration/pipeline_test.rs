@@ -85,9 +85,14 @@ async fn test_build_clears_stale_artifacts_before_running() {
             deps: Default::default(),
         },
         servers: Default::default(),
+        server_groups: Default::default(),
         rollback: Default::default(),
         notifications: Default::default(),
         advanced: Default::default(),
+        templates: Default::default(),
+        parallel: Default::default(),
+        blue_green: None,
+        approval: Default::default(),
     };
 
     let result = deployer::pipeline::build::run_build(

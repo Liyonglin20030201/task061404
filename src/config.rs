@@ -5,20 +5,29 @@ use std::path::Path;
 use crate::errors::DeployError;
 use crate::project::ProjectType;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
     pub project: ProjectConfig,
     #[serde(default)]
     pub servers: HashMap<String, ServerConfig>,
+    #[serde(default)]
+    pub server_groups: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub rollback: RollbackConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub advanced: AdvancedConfig,
+    #[serde(default)]
+    pub templates: TemplatesConfig,
+    #[serde(default)]
+    pub parallel: ParallelConfig,
+    pub blue_green: Option<BlueGreenConfig>,
+    #[serde(default)]
+    pub approval: ApprovalConfig,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ProjectConfig {
     pub name: String,
     #[serde(rename = "type")]
@@ -35,7 +44,7 @@ pub struct ProjectConfig {
     pub deps: DepsConfig,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct BuildConfig {
     #[serde(default)]
     pub command: String,
@@ -45,7 +54,7 @@ pub struct BuildConfig {
     pub platform: String,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct DepsConfig {
     #[serde(default)]
     pub command: String,
@@ -97,7 +106,7 @@ pub struct HealthConfig {
     pub interval_secs: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct RollbackConfig {
     #[serde(default = "default_max_versions")]
     pub max_versions: usize,
@@ -114,7 +123,7 @@ impl Default for RollbackConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct NotificationsConfig {
     #[serde(default)]
     pub on_success: bool,
@@ -158,7 +167,7 @@ pub struct EmailConfig {
     pub to: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AdvancedConfig {
     #[serde(default = "default_retry_max")]
     pub retry_max_attempts: u32,
@@ -208,6 +217,81 @@ fn default_retry_max_delay() -> u64 { 30000 }
 fn default_chunk_size() -> String { "4MB".to_string() }
 fn default_conn_timeout() -> u64 { 10 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+pub struct TemplatesConfig {
+    #[serde(default)]
+    pub vars_file: String,
+    #[serde(default)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct ParallelConfig {
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: usize,
+    #[serde(default = "default_fail_strategy")]
+    pub fail_strategy: String,
+}
+
+impl Default for ParallelConfig {
+    fn default() -> Self {
+        Self {
+            max_parallel: 4,
+            fail_strategy: "fail-fast".to_string(),
+        }
+    }
+}
+
+fn default_max_parallel() -> usize { 4 }
+fn default_fail_strategy() -> String { "fail-fast".to_string() }
+
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+pub struct BlueGreenConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub blue_server: String,
+    #[serde(default)]
+    pub green_server: String,
+    #[serde(default)]
+    pub switch_script: String,
+    #[serde(default = "default_switch_timeout")]
+    pub switch_timeout_secs: u64,
+    #[serde(default)]
+    pub verify_after_switch: bool,
+}
+
+fn default_switch_timeout() -> u64 { 30 }
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct ApprovalConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_required_approvers")]
+    pub required_approvers: u32,
+    #[serde(default = "default_timeout_hours")]
+    pub timeout_hours: u64,
+    #[serde(default)]
+    pub allowed_approvers: Vec<String>,
+    #[serde(default)]
+    pub notify_on_pending: bool,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            required_approvers: 1,
+            timeout_hours: 24,
+            allowed_approvers: Vec::new(),
+            notify_on_pending: false,
+        }
+    }
+}
+
+fn default_required_approvers() -> u32 { 1 }
+fn default_timeout_hours() -> u64 { 24 }
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, DeployError> {
         if !path.exists() {
@@ -219,7 +303,8 @@ impl Config {
             field: "file".to_string(),
             reason: e.to_string(),
         })?;
-        let config: Config = toml::from_str(&content).map_err(|e| DeployError::ConfigInvalid {
+        let resolved = crate::template::resolve_templates(&content)?;
+        let config: Config = toml::from_str(&resolved).map_err(|e| DeployError::ConfigInvalid {
             field: "toml".to_string(),
             reason: e.to_string(),
         })?;
@@ -326,6 +411,17 @@ timeout_secs = 30
 retries = 5
 interval_secs = 3
 
+# [servers.staging]
+# host = "staging-server-ip"
+# port = 22
+# user = "deploy"
+# key = "staging_key"
+# deploy_path = "/opt/apps/my-app"
+# backup_path = "/opt/apps/my-app/backups"
+
+# [server_groups]
+# all = ["production", "staging"]
+
 [rollback]
 max_versions = 10
 strategy = "full"
@@ -360,6 +456,29 @@ upload_chunk_size = "4MB"
 port_check = true
 port_kill_existing = false
 connection_timeout_secs = 10
+
+# [templates]
+# vars_file = "deploy.vars.toml"
+# strict = false
+
+[parallel]
+max_parallel = 4
+fail_strategy = "fail-fast"
+
+# [blue_green]
+# enabled = false
+# blue_server = "production"
+# green_server = "staging"
+# switch_script = "/opt/scripts/switch-traffic.sh"
+# switch_timeout_secs = 30
+# verify_after_switch = true
+
+# [approval]
+# enabled = false
+# required_approvers = 2
+# timeout_hours = 24
+# allowed_approvers = ["alice", "bob"]
+# notify_on_pending = true
 "#
     )
 }

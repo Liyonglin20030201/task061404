@@ -5,7 +5,7 @@ pub mod versions;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use self::logs::DeploymentLog;
 use self::versions::VersionRecord;
@@ -38,6 +38,10 @@ impl Database {
         let base = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("Cannot determine home directory"))?;
         Ok(base.join(".deployer").join("deployer.db"))
+    }
+
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
     }
 
     pub fn migrate(&self) -> Result<()> {

@@ -90,3 +90,45 @@ upload_chunk_size = "4MB"
 port_check = true
 port_kill_existing = false
 connection_timeout_secs = 10
+
+# --- Configuration Templating ---
+# Use ${env.VAR} for environment variables, ${var.NAME} for custom vars,
+# ${secret.NAME} for keystore secrets.
+
+# [templates]
+# vars_file = "deploy.vars.toml"
+# strict = false
+
+# --- Server Groups ---
+# Group servers for parallel deployment with: deployer deploy --target-group production
+
+[server_groups]
+all = ["production", "staging"]
+
+# --- Parallel Deployment ---
+
+[parallel]
+max_parallel = 4
+fail_strategy = "fail-fast"   # or "continue-all"
+
+# --- Blue-Green Deployment ---
+# Deploy to inactive environment, then switch traffic.
+
+# [blue_green]
+# enabled = true
+# blue_server = "production"
+# green_server = "staging"
+# switch_script = "/opt/scripts/switch-traffic.sh"
+# switch_timeout_secs = 30
+# verify_after_switch = true
+
+# --- Deployment Approval Workflow ---
+# Require approvals before deploying. Use: deployer approve <deploy-id> --approver <name>
+
+# [approval]
+# enabled = true
+# required_approvers = 2
+# timeout_hours = 24
+# allowed_approvers = ["alice", "bob", "charlie"]
+# notify_on_pending = true
+
