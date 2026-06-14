@@ -40,6 +40,17 @@ pub async fn run_build(
         .into());
     }
 
+    // Verify the build directory is non-empty (stale empty dirs shouldn't pass)
+    let has_files = std::fs::read_dir(build_dir)?
+        .filter_map(|e| e.ok())
+        .any(|e| e.path().is_file());
+    if !has_files {
+        return Err(DeployError::ArtifactsMissing {
+            path: config.project.build_dir.clone(),
+        }
+        .into());
+    }
+
     let hash = compute_dir_hash(build_dir)?;
     tracing::info!("Build artifacts hash: {}", hash);
     Ok(hash)

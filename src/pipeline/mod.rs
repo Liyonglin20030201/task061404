@@ -131,7 +131,13 @@ async fn execute_pipeline(
         let pb = mp.add(ProgressBar::new_spinner());
         pb.set_style(style.clone());
         pb.set_message("Building project...");
-        let hash = build::run_build(&ctx.config, &project_type, None).await?;
+        let hash = match build::run_build(&ctx.config, &project_type, None).await {
+            Ok(h) => h,
+            Err(e) => {
+                pb.finish_with_message("Build FAILED - aborting deployment");
+                return Err(e);
+            }
+        };
         pb.finish_with_message("Build complete");
         hash
     } else {
@@ -160,20 +166,30 @@ async fn execute_pipeline(
         pb.finish_with_message("Current version backed up");
     }
 
-    // Stage 6: Upload
+    // Stage 6: Upload (only reached if build succeeded)
     let pb = mp.add(ProgressBar::new_spinner());
     pb.set_style(style.clone());
     pb.set_message("Uploading artifacts...");
     let artifact_path = std::path::PathBuf::from(&ctx.config.project.build_dir);
-    upload::upload_artifacts(ctx.server, &artifact_path, &ctx.config.advanced).await?;
-    pb.finish_with_message("Artifacts uploaded");
+    match upload::upload_artifacts(ctx.server, &artifact_path, &ctx.config.advanced).await {
+        Ok(()) => pb.finish_with_message("Artifacts uploaded"),
+        Err(e) => {
+            pb.finish_with_message("Upload FAILED - aborting deployment");
+            return Err(e);
+        }
+    }
 
-    // Stage 7: Restart
+    // Stage 7: Restart (only reached if upload succeeded)
     let pb = mp.add(ProgressBar::new_spinner());
     pb.set_style(style.clone());
     pb.set_message("Restarting service...");
-    restart::restart_service(ctx.server).await?;
-    pb.finish_with_message("Service restarted");
+    match restart::restart_service(ctx.server).await {
+        Ok(()) => pb.finish_with_message("Service restarted"),
+        Err(e) => {
+            pb.finish_with_message("Restart FAILED - aborting deployment");
+            return Err(e);
+        }
+    }
 
     // Stage 8: Health check
     if !args.skip_health {
