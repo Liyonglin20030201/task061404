@@ -19,6 +19,8 @@ use clap::Parser;
 use cli::{Cli, Command};
 use tracing_subscriber::EnvFilter;
 
+use std::sync::Arc;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -32,8 +34,14 @@ async fn main() -> Result<()> {
         .with_env_filter(EnvFilter::new(filter))
         .init();
 
-    let db = db::Database::open_or_create()?;
+    let db = Arc::new(db::Database::open_or_create()?);
     db.migrate()?;
+
+    // Spawn background approval-expiry poller (checks every 5 minutes)
+    let poller_db = db.clone();
+    let _poller_handle = tokio::spawn(async move {
+        approval_expiry_poller(poller_db).await;
+    });
 
     match cli.command {
         Command::Init(args) => cmd_init(args).await,
@@ -347,4 +355,38 @@ async fn cmd_blue_green_status(cfg: config::Config, db: &db::Database) -> Result
         println!("  Green server: {}", bg.green_server);
     }
     Ok(())
+}
+
+async fn approval_expiry_poller(db: Arc<db::Database>) {
+    let interval = tokio::time::Duration::from_secs(300); // 5 minutes
+    loop {
+        tokio::time::sleep(interval).await;
+        match approval::expire_stale_approvals_with_ids(&db) {
+            Ok(expired) => {
+                for (deploy_id, project_name) in &expired {
+                    tracing::warn!(
+                        "Approval for deploy {} ({}) auto-cancelled due to timeout",
+                        deploy_id, project_name
+                    );
+                    // Attempt to send notification about the timeout
+                    let cfg_path = std::path::Path::new("deploy.toml");
+                    if let Ok(cfg) = config::Config::load(cfg_path) {
+                        if cfg.notifications.on_failure {
+                            let _ = notify::send_notification(
+                                &cfg.notifications,
+                                project_name,
+                                "approval",
+                                "timed_out",
+                                deploy_id,
+                                Some("approval timed out after configured hours with no response"),
+                            ).await;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::debug!("Approval expiry poll error: {}", e);
+            }
+        }
+    }
 }

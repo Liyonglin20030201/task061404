@@ -77,6 +77,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
                 project_name    TEXT NOT NULL UNIQUE,
                 active_env      TEXT NOT NULL DEFAULT 'blue',
+                switch_phase    TEXT NOT NULL DEFAULT 'stable',
                 last_switch_at  TEXT,
                 last_deploy_id  TEXT,
                 updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -106,6 +107,12 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
                 comment         TEXT,
                 created_at      TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (deploy_id) REFERENCES approvals(deploy_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS deploy_locks (
+                lock_key        TEXT NOT NULL UNIQUE,
+                holder          TEXT NOT NULL,
+                acquired_at     TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);

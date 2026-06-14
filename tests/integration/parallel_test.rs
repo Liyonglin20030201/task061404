@@ -126,6 +126,77 @@ fn test_comma_separated_with_spaces() {
     assert_eq!(targets[1].0, "b");
 }
 
+#[test]
+fn test_default_max_parallel_is_20() {
+    let cfg: deployer::config::ParallelConfig = Default::default();
+    assert_eq!(cfg.max_parallel, 20);
+}
+
+#[test]
+fn test_parallel_config_from_toml() {
+    let config_content = r#"
+[project]
+name = "test"
+type = "node"
+build_dir = "dist"
+
+[project.build]
+command = "echo build"
+
+[project.deps]
+command = "echo deps"
+
+[servers.a]
+host = "10.0.0.1"
+port = 22
+user = "deploy"
+deploy_path = "/opt/app"
+backup_path = "/opt/app/backups"
+
+[servers.a.service]
+type = "systemd"
+name = "app"
+
+[parallel]
+max_parallel = 5
+fail_strategy = "continue-all"
+"#;
+
+    let tmp = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+    std::fs::write(tmp.path(), config_content).unwrap();
+
+    let cfg = deployer::config::Config::load(tmp.path()).unwrap();
+    assert_eq!(cfg.parallel.max_parallel, 5);
+    assert_eq!(cfg.parallel.fail_strategy, "continue-all");
+}
+
+#[test]
+fn test_server_deploy_status_skipped() {
+    use deployer::pipeline::parallel::{ServerDeployResult, ServerDeployStatus};
+    let result = ServerDeployResult {
+        server_name: "cancelled_server".to_string(),
+        status: ServerDeployStatus::Skipped,
+        duration: std::time::Duration::from_millis(10),
+        error: None,
+    };
+    assert_eq!(result.status, ServerDeployStatus::Skipped);
+}
+
+#[test]
+fn test_many_targets_within_semaphore_limit() {
+    // Create 25 servers (more than default max_parallel=20)
+    let mut servers = HashMap::new();
+    for i in 0..25 {
+        servers.insert(format!("s{}", i), make_server(&format!("10.0.0.{}", i)));
+    }
+    let cfg = make_config(servers, HashMap::new());
+
+    let target_str = (0..25).map(|i| format!("s{}", i)).collect::<Vec<_>>().join(",");
+    let targets = deployer::pipeline::parallel::resolve_targets(&cfg, &target_str, None).unwrap();
+    assert_eq!(targets.len(), 25);
+    // Semaphore will limit to 20 concurrent, but all 25 should be resolved
+}
+
 // Helper functions
 
 fn make_server(host: &str) -> deployer::config::ServerConfig {

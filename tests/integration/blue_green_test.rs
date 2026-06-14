@@ -1,4 +1,4 @@
-use deployer::blue_green::state::{BlueGreenState, Environment, load_state, save_state};
+use deployer::blue_green::state::{Environment, SwitchLockGuard, SwitchPhase, load_state, save_state, mark_switching, mark_draining};
 
 #[test]
 fn test_environment_toggle() {
@@ -126,4 +126,98 @@ verify_after_switch = true
     assert_eq!(bg.switch_script, "/opt/scripts/switch.sh");
     assert_eq!(bg.switch_timeout_secs, 60);
     assert!(bg.verify_after_switch);
+}
+
+#[test]
+fn test_switch_lock_acquire_and_release() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    let lock = SwitchLockGuard::acquire(&db, "my-app").unwrap();
+    lock.release().unwrap();
+
+    // Should be able to re-acquire after release
+    let lock2 = SwitchLockGuard::acquire(&db, "my-app").unwrap();
+    lock2.release().unwrap();
+}
+
+#[test]
+fn test_switch_lock_prevents_concurrent_access() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    let _lock = SwitchLockGuard::acquire(&db, "my-app").unwrap();
+
+    // Second acquire on same project should fail (lock held)
+    let result = SwitchLockGuard::acquire(&db, "my-app");
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("another switch operation"));
+}
+
+#[test]
+fn test_switch_lock_independent_projects() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    let _lock_a = SwitchLockGuard::acquire(&db, "app-a").unwrap();
+    // Different project should not be blocked
+    let lock_b = SwitchLockGuard::acquire(&db, "app-b").unwrap();
+    lock_b.release().unwrap();
+}
+
+#[test]
+fn test_switch_lock_auto_release_on_drop() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    {
+        let _lock = SwitchLockGuard::acquire(&db, "my-app").unwrap();
+        // lock dropped here
+    }
+
+    // Should succeed after drop-released lock
+    let lock = SwitchLockGuard::acquire(&db, "my-app").unwrap();
+    lock.release().unwrap();
+}
+
+#[test]
+fn test_switch_phase_detection_blocks_deploy() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    // Simulate an incomplete switch
+    save_state(&db, "my-app", &Environment::Green).unwrap();
+    mark_switching(&db, "my-app").unwrap();
+
+    let state = load_state(&db, "my-app").unwrap();
+    assert_eq!(state.switch_phase, SwitchPhase::Switching);
+    assert_ne!(state.switch_phase, SwitchPhase::Stable);
+}
+
+#[test]
+fn test_switch_phase_draining_detection() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    save_state(&db, "my-app", &Environment::Blue).unwrap();
+    mark_draining(&db, "my-app").unwrap();
+
+    let state = load_state(&db, "my-app").unwrap();
+    assert_eq!(state.switch_phase, SwitchPhase::Draining);
+}
+
+#[test]
+fn test_switch_phase_stable_after_full_cycle() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    save_state(&db, "my-app", &Environment::Green).unwrap();
+    mark_switching(&db, "my-app").unwrap();
+    mark_draining(&db, "my-app").unwrap();
+    // Final save_state resets to stable
+    save_state(&db, "my-app", &Environment::Green).unwrap();
+
+    let state = load_state(&db, "my-app").unwrap();
+    assert_eq!(state.switch_phase, SwitchPhase::Stable);
+    assert_eq!(state.active_env, Environment::Green);
 }

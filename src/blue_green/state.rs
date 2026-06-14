@@ -2,6 +2,60 @@ use anyhow::Result;
 use crate::db::Database;
 use crate::errors::DeployError;
 
+pub struct SwitchLockGuard<'a> {
+    db: &'a Database,
+    project_name: String,
+}
+
+impl<'a> SwitchLockGuard<'a> {
+    pub fn acquire(db: &'a Database, project_name: &str) -> Result<Self> {
+        let conn = db.conn();
+        let affected = conn.execute(
+            "INSERT INTO deploy_locks (lock_key, holder, acquired_at)
+             VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(lock_key) DO UPDATE SET
+                holder = excluded.holder,
+                acquired_at = excluded.acquired_at
+             WHERE datetime('now') > datetime(deploy_locks.acquired_at, '+5 minutes')",
+            rusqlite::params![
+                format!("bg_switch:{}", project_name),
+                std::process::id().to_string(),
+            ],
+        )?;
+        if affected == 0 {
+            return Err(DeployError::BlueGreenStateCorrupted {
+                reason: format!(
+                    "another switch operation is in progress for '{}'. Wait or resolve manually.",
+                    project_name
+                ),
+            }.into());
+        }
+        Ok(Self {
+            db,
+            project_name: project_name.to_string(),
+        })
+    }
+
+    pub fn release(self) -> Result<()> {
+        self.release_inner()
+    }
+
+    fn release_inner(&self) -> Result<()> {
+        let conn = self.db.conn();
+        conn.execute(
+            "DELETE FROM deploy_locks WHERE lock_key = ?1",
+            rusqlite::params![format!("bg_switch:{}", self.project_name)],
+        )?;
+        Ok(())
+    }
+}
+
+impl<'a> Drop for SwitchLockGuard<'a> {
+    fn drop(&mut self) {
+        let _ = self.release_inner();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Environment {
     Blue,

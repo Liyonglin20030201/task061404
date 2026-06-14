@@ -243,3 +243,110 @@ fn test_db_migration_v2_creates_tables() {
     ).unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn test_expire_stale_approvals_batch() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    // Create multiple approvals with 0-hour timeout (already expired)
+    approval::request_approval(&db, "exp-001", "app-a", 1, 0, "h1", None).unwrap();
+    approval::request_approval(&db, "exp-002", "app-b", 2, 0, "h2", None).unwrap();
+    approval::request_approval(&db, "exp-003", "app-c", 1, 24, "h3", None).unwrap(); // not expired
+
+    let expired = approval::expire_stale_approvals(&db).unwrap();
+    assert_eq!(expired, 2);
+
+    // Verify statuses
+    let r1 = approval::check_approval_status(&db, "exp-001").unwrap();
+    assert_eq!(r1.status, ApprovalStatus::TimedOut);
+
+    let r2 = approval::check_approval_status(&db, "exp-002").unwrap();
+    assert_eq!(r2.status, ApprovalStatus::TimedOut);
+
+    // exp-003 should still be pending (24h timeout)
+    let r3 = approval::check_approval_status(&db, "exp-003").unwrap();
+    assert_eq!(r3.status, ApprovalStatus::Pending);
+}
+
+#[test]
+fn test_expire_stale_approvals_with_ids() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    approval::request_approval(&db, "notify-001", "my-app", 1, 0, "h1", None).unwrap();
+    approval::request_approval(&db, "notify-002", "my-app", 1, 0, "h2", None).unwrap();
+
+    let expired = approval::expire_stale_approvals_with_ids(&db).unwrap();
+    assert_eq!(expired.len(), 2);
+    assert!(expired.iter().any(|(id, _)| id == "notify-001"));
+    assert!(expired.iter().any(|(id, _)| id == "notify-002"));
+    // All should have project_name "my-app"
+    assert!(expired.iter().all(|(_, pn)| pn == "my-app"));
+}
+
+#[test]
+fn test_cannot_approve_after_timeout() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    approval::request_approval(&db, "timeout-approve", "my-app", 1, 0, "h1", None).unwrap();
+
+    // check_approval_status auto-marks as timed out
+    let record = approval::check_approval_status(&db, "timeout-approve").unwrap();
+    assert_eq!(record.status, ApprovalStatus::TimedOut);
+
+    // Attempting to approve should fail
+    let result = approval::approve(&db, "timeout-approve", "alice", &[], None);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("cannot approve"));
+}
+
+#[test]
+fn test_cannot_reject_after_timeout() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    approval::request_approval(&db, "timeout-reject", "my-app", 1, 0, "h1", None).unwrap();
+
+    // Auto-expire
+    let _ = approval::check_approval_status(&db, "timeout-reject").unwrap();
+
+    let result = approval::reject(&db, "timeout-reject", "bob", &[], Some("too late"));
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("cannot reject"));
+}
+
+#[test]
+fn test_deploy_locks_table_created() {
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    let conn = db.conn();
+    let count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='deploy_locks'",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn test_cross_module_rollback_with_approval_timeout() {
+    // Scenario: A deploy is pending approval, times out,
+    // and the system correctly reports it cannot be resumed.
+    let db = deployer::db::Database::open_in_memory().unwrap();
+    db.migrate().unwrap();
+
+    // Create an approval that will time out immediately
+    approval::request_approval(&db, "cross-001", "my-app", 2, 0, "artifact_v1", None).unwrap();
+
+    // Simulate time passing - check status triggers auto-timeout
+    let record = approval::check_approval_status(&db, "cross-001").unwrap();
+    assert_eq!(record.status, ApprovalStatus::TimedOut);
+
+    // Attempting to resume deployment after timeout should fail
+    let result = approval::validate_resume(&db, "cross-001", "artifact_v1");
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("timed out"));
+}

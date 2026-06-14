@@ -237,3 +237,128 @@ name = "app"
     let err = result.unwrap_err().to_string();
     assert!(err.contains("vars file not found"));
 }
+
+#[test]
+fn test_secret_resolution_failure_non_strict() {
+    // In non-strict mode, unresolvable secrets are left as-is
+    let input = r#"password = "${secret.nonexistent_key}""#;
+    let result = deployer::template::resolve_templates(input).unwrap();
+    assert_eq!(result, r#"password = "${secret.nonexistent_key}""#);
+}
+
+#[test]
+fn test_secret_resolution_failure_strict() {
+    let config_content = r#"
+[templates]
+strict = true
+
+[project]
+name = "test-app"
+type = "node"
+build_dir = "dist"
+
+[project.build]
+command = "echo build"
+
+[project.deps]
+command = "echo deps"
+
+[servers.test]
+host = "127.0.0.1"
+port = 22
+user = "test"
+deploy_path = "/opt/app"
+backup_path = "/opt/app/backups"
+key = "${secret.missing_ssh_key}"
+
+[servers.test.service]
+type = "systemd"
+name = "app"
+"#;
+
+    let tmp = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+    std::fs::write(tmp.path(), config_content).unwrap();
+
+    let result = deployer::config::Config::load(tmp.path());
+    assert!(result.is_err());
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("unresolved") || err.contains("decrypt"));
+}
+
+#[test]
+fn test_toml_validation_after_resolution() {
+    // If a resolved value breaks TOML syntax, it should fail
+    std::env::set_var("DEPLOYER_BREAK_TOML", "value\nwith\nnewlines");
+    let input = r#"key = "${env.DEPLOYER_BREAK_TOML}""#;
+    let result = deployer::template::resolve_templates(input);
+    // Newlines in a basic string are invalid TOML - should fail validation
+    assert!(result.is_err());
+    std::env::remove_var("DEPLOYER_BREAK_TOML");
+}
+
+#[test]
+fn test_quotes_in_resolved_value() {
+    std::env::set_var("DEPLOYER_QUOTE_INTEG", r#"he said "hello""#);
+    let input = r#"msg = "${env.DEPLOYER_QUOTE_INTEG}""#;
+    let result = deployer::template::resolve_templates(input).unwrap();
+    assert_eq!(result, r#"msg = "he said \"hello\"""#);
+    std::env::remove_var("DEPLOYER_QUOTE_INTEG");
+}
+
+#[test]
+fn test_backslashes_in_resolved_value() {
+    std::env::set_var("DEPLOYER_PATH_INTEG", r"C:\Users\deploy\keys\id_rsa");
+    let input = r#"path = "${env.DEPLOYER_PATH_INTEG}""#;
+    let result = deployer::template::resolve_templates(input).unwrap();
+    assert_eq!(result, r#"path = "C:\\Users\\deploy\\keys\\id_rsa""#);
+    std::env::remove_var("DEPLOYER_PATH_INTEG");
+}
+
+#[test]
+fn test_windows_backslash_path_in_vars_file() {
+    let vars_content = r#"
+[vars]
+key_path = "C:\\Users\\deploy\\.ssh\\id_rsa"
+"#;
+    let vars_file = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+    std::fs::write(vars_file.path(), vars_content).unwrap();
+
+    let config_content = format!(
+        r#"
+[templates]
+vars_file = "{}"
+
+[project]
+name = "test-app"
+type = "node"
+build_dir = "dist"
+
+[project.build]
+command = "echo build"
+
+[project.deps]
+command = "echo deps"
+
+[servers.test]
+host = "127.0.0.1"
+port = 22
+user = "test"
+key = "${{var.key_path}}"
+deploy_path = "/opt/app"
+backup_path = "/opt/app/backups"
+
+[servers.test.service]
+type = "systemd"
+name = "app"
+"#,
+        vars_file.path().display().to_string().replace('\\', "\\\\")
+    );
+
+    let cfg_file = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+    std::fs::write(cfg_file.path(), &config_content).unwrap();
+
+    let cfg = deployer::config::Config::load(cfg_file.path()).unwrap();
+    // The value should contain the original backslash path (escaped for TOML, then parsed back)
+    assert!(cfg.servers["test"].key.contains("Users"));
+    assert!(cfg.servers["test"].key.contains("deploy"));
+}

@@ -108,7 +108,7 @@ all = ["production", "staging"]
 # --- Parallel Deployment ---
 
 [parallel]
-max_parallel = 4
+max_parallel = 20
 fail_strategy = "fail-fast"   # or "continue-all"
 
 # --- Blue-Green Deployment ---

@@ -462,7 +462,7 @@ connection_timeout_secs = 10
 # strict = false
 
 [parallel]
-max_parallel = 4
+max_parallel = 20
 fail_strategy = "fail-fast"
 
 # [blue_green]

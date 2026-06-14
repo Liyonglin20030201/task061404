@@ -118,6 +118,26 @@ pub fn expire_stale_approvals(db: &Database) -> Result<u32> {
     Ok(expired_count)
 }
 
+/// Returns the list of deploy_ids that were expired (for notification purposes).
+pub fn expire_stale_approvals_with_ids(db: &Database) -> Result<Vec<(String, String)>> {
+    let pending = store::list_pending(db, None)?;
+    let now = chrono::Utc::now();
+    let mut expired = Vec::new();
+
+    for record in pending {
+        if let Ok(timeout_at) = chrono::NaiveDateTime::parse_from_str(&record.timeout_at, "%Y-%m-%d %H:%M:%S") {
+            let timeout_utc = timeout_at.and_utc();
+            if now > timeout_utc {
+                store::update_status(db, &record.deploy_id, ApprovalStatus::TimedOut)?;
+                expired.push((record.deploy_id.clone(), record.project_name.clone()));
+                tracing::info!("Auto-cancelled approval {} (timed out)", record.deploy_id);
+            }
+        }
+    }
+
+    Ok(expired)
+}
+
 pub fn validate_resume(
     db: &Database,
     deploy_id: &str,

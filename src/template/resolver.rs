@@ -170,9 +170,12 @@ fn resolve_env_in_string(s: &str, env_vars: &HashMap<String, String>) -> String 
     .to_string()
 }
 
-fn resolve_secret(_name: &str) -> Result<String, DeployError> {
-    Err(DeployError::TemplateError {
-        reason: "keystore not available during config loading".to_string(),
+fn resolve_secret(name: &str) -> Result<String, DeployError> {
+    let data = crate::keys::get_key_data(name).map_err(|e| DeployError::TemplateError {
+        reason: format!("keystore decrypt failed for '{}': {}", name, e),
+    })?;
+    String::from_utf8(data).map_err(|e| DeployError::TemplateError {
+        reason: format!("secret '{}' is not valid UTF-8: {}", name, e),
     })
 }
 

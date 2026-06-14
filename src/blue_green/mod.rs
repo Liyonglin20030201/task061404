@@ -7,7 +7,7 @@ use crate::db::Database;
 use crate::errors::DeployError;
 use crate::remote;
 
-use state::{BlueGreenState, Environment, SwitchPhase};
+use state::{BlueGreenState, Environment, SwitchLockGuard, SwitchPhase};
 
 pub async fn run_blue_green_deploy(
     config: &crate::config::Config,
@@ -15,6 +15,9 @@ pub async fn run_blue_green_deploy(
     args: &crate::cli::DeployArgs,
     db: &Database,
 ) -> Result<()> {
+    // Acquire distributed lock to prevent concurrent switch operations
+    let lock = SwitchLockGuard::acquire(db, &config.project.name)?;
+
     let state = state::load_state(db, &config.project.name)?;
 
     if state.switch_phase != SwitchPhase::Stable {
@@ -101,6 +104,7 @@ pub async fn run_blue_green_deploy(
 
     // Mark stable after drain completes
     state::save_state(db, &config.project.name, &inactive_env)?;
+    lock.release()?;
     tracing::info!("Traffic switched to {}, old connections drained", inactive_env.as_str());
 
     Ok(())

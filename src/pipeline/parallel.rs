@@ -110,6 +110,7 @@ pub async fn run_parallel_deploy(
         join_set.spawn(async move {
             let start = std::time::Instant::now();
 
+            // Check cancellation before waiting for semaphore
             if use_fail_fast && cancel.load(Ordering::Relaxed) {
                 pb.finish_with_message(format!("[{}] Skipped (fail-fast)", sn));
                 return ServerDeployResult {
@@ -121,9 +122,21 @@ pub async fn run_parallel_deploy(
             }
 
             let _permit = sem.acquire().await.unwrap();
+
+            // Re-check after acquiring permit - another task may have failed while we waited
+            if use_fail_fast && cancel.load(Ordering::Relaxed) {
+                pb.finish_with_message(format!("[{}] Skipped (fail-fast)", sn));
+                return ServerDeployResult {
+                    server_name: sn,
+                    status: ServerDeployStatus::Skipped,
+                    duration: start.elapsed(),
+                    error: None,
+                };
+            }
+
             pb.set_message(format!("[{}] Deploying...", sn));
 
-            let result = deploy_to_server(&sc, &sn, &vt, &backup_base, &advanced, skip_health).await;
+            let result = deploy_to_server(&sc, &sn, &vt, &backup_base, &advanced, skip_health, &*cancel, use_fail_fast).await;
 
             match result {
                 Ok(()) => {
@@ -141,6 +154,9 @@ pub async fn run_parallel_deploy(
                     if use_fail_fast {
                         cancel.store(true, Ordering::Relaxed);
                     }
+                    // Clean up partially-uploaded artifacts on this server
+                    let cleanup_cmd = format!("rm -rf {}/.deployer_tmp 2>/dev/null || true", sc.deploy_path);
+                    let _ = crate::remote::exec::remote_exec_no_fail(&sc, &cleanup_cmd).await;
                     ServerDeployResult {
                         server_name: sn,
                         status: ServerDeployStatus::Failed,
@@ -189,6 +205,8 @@ async fn deploy_to_server(
     backup_base: &str,
     advanced: &crate::config::AdvancedConfig,
     skip_health: bool,
+    cancelled: &AtomicBool,
+    fail_fast: bool,
 ) -> Result<()> {
     // Backup
     let backup_path = format!("{}/{}", backup_base, version_tag);
@@ -198,9 +216,20 @@ async fn deploy_to_server(
     );
     crate::remote::exec::remote_exec(server, &backup_cmd).await?;
 
+    if fail_fast && cancelled.load(Ordering::Relaxed) {
+        anyhow::bail!("cancelled by fail-fast before upload");
+    }
+
     // Upload
     let artifact_path = std::path::PathBuf::from(&server.deploy_path);
     pipeline::upload::upload_artifacts(server, &artifact_path, advanced).await?;
+
+    if fail_fast && cancelled.load(Ordering::Relaxed) {
+        // Clean up uploaded artifacts since we won't restart
+        let cleanup_cmd = format!("rm -rf {}/.deployer_tmp 2>/dev/null || true", server.deploy_path);
+        let _ = crate::remote::exec::remote_exec_no_fail(server, &cleanup_cmd).await;
+        anyhow::bail!("cancelled by fail-fast before restart");
+    }
 
     // Restart
     pipeline::restart::restart_service(server).await?;
