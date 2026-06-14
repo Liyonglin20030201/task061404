@@ -1,0 +1,8 @@
+{
+  "name": "test-node-app",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "echo 'build complete' && mkdir -p dist && echo 'built' > dist/index.js",
+    "start": "node dist/index.js"
+  }
+}

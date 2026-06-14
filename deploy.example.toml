@@ -1,0 +1,92 @@
+[project]
+name = "my-app"
+type = "node"
+entry = "src/index.ts"
+build_dir = "dist"
+artifact_pattern = "dist/**"
+
+[project.build]
+command = "npm run build"
+env = { NODE_ENV = "production" }
+
+[project.deps]
+command = "npm ci"
+skip = false
+
+[servers.production]
+host = "your-server-ip"
+port = 22
+user = "deploy"
+key = "prod_key"
+deploy_path = "/opt/apps/my-app"
+backup_path = "/opt/apps/my-app/backups"
+
+[servers.production.service]
+type = "systemd"
+name = "my-app"
+pre_restart = ""
+post_restart = ""
+
+[servers.production.health]
+url = "http://localhost:3000/health"
+expected_status = 200
+timeout_secs = 30
+retries = 5
+interval_secs = 3
+
+[servers.staging]
+host = "staging-server-ip"
+port = 22
+user = "deploy"
+key = "staging_key"
+deploy_path = "/opt/apps/my-app"
+backup_path = "/opt/apps/my-app/backups"
+
+[servers.staging.service]
+type = "pm2"
+name = "my-app"
+
+[servers.staging.health]
+url = "http://localhost:3000/health"
+expected_status = 200
+timeout_secs = 15
+retries = 3
+interval_secs = 2
+
+[rollback]
+max_versions = 10
+strategy = "full"
+
+[notifications]
+on_success = true
+on_failure = true
+
+# Uncomment and configure as needed:
+
+# [notifications.slack]
+# webhook_url = "https://hooks.slack.com/services/T.../B.../xxx"
+# channel = "#deploys"
+
+# [notifications.dingtalk]
+# webhook_url = "https://oapi.dingtalk.com/robot/send?access_token=xxx"
+# secret = "SEC..."
+
+# [notifications.feishu]
+# webhook_url = "https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
+
+# [notifications.email]
+# smtp_host = "smtp.example.com"
+# smtp_port = 587
+# username = "alerts@example.com"
+# password_key = "smtp_password"
+# from = "alerts@example.com"
+# to = ["dev@example.com", "ops@example.com"]
+
+[advanced]
+retry_max_attempts = 3
+retry_base_delay_ms = 1000
+retry_max_delay_ms = 30000
+upload_chunk_size = "4MB"
+port_check = true
+port_kill_existing = false
+connection_timeout_secs = 10

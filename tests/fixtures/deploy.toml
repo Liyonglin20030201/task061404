@@ -1,0 +1,49 @@
+[project]
+name = "test-app"
+type = "node"
+entry = "src/index.ts"
+build_dir = "dist"
+artifact_pattern = "dist/**"
+
+[project.build]
+command = "echo build"
+
+[project.deps]
+command = "echo deps"
+skip = false
+
+[servers.test]
+host = "127.0.0.1"
+port = 22
+user = "test"
+key = ""
+deploy_path = "/tmp/test-app"
+backup_path = "/tmp/test-app/backups"
+
+[servers.test.service]
+type = "systemd"
+name = "test-app"
+
+[servers.test.health]
+url = "http://127.0.0.1:3000/health"
+expected_status = 200
+timeout_secs = 5
+retries = 2
+interval_secs = 1
+
+[rollback]
+max_versions = 5
+strategy = "full"
+
+[notifications]
+on_success = false
+on_failure = false
+
+[advanced]
+retry_max_attempts = 2
+retry_base_delay_ms = 500
+retry_max_delay_ms = 5000
+upload_chunk_size = "1MB"
+port_check = false
+port_kill_existing = false
+connection_timeout_secs = 5
