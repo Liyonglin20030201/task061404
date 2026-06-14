@@ -236,13 +236,13 @@ pub struct ParallelConfig {
 impl Default for ParallelConfig {
     fn default() -> Self {
         Self {
-            max_parallel: 4,
+            max_parallel: 20,
             fail_strategy: "fail-fast".to_string(),
         }
     }
 }
 
-fn default_max_parallel() -> usize { 4 }
+fn default_max_parallel() -> usize { 20 }
 fn default_fail_strategy() -> String { "fail-fast".to_string() }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]

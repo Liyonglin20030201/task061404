@@ -31,6 +31,15 @@ pub fn approve(
         }.into());
     }
 
+    // Check timeout before allowing approval
+    let record = check_approval_status(db, deploy_id)?;
+    if record.status != ApprovalStatus::Pending {
+        return Err(DeployError::ApprovalInvalidResume {
+            deploy_id: deploy_id.to_string(),
+            status: format!("cannot approve: status is already '{}'", record.status.as_str()),
+        }.into());
+    }
+
     store::record_action(db, deploy_id, approver, "approved", comment)?;
     let record = store::get_approval(db, deploy_id)?;
 
@@ -54,11 +63,22 @@ pub fn reject(
         }.into());
     }
 
+    let record = check_approval_status(db, deploy_id)?;
+    if record.status != ApprovalStatus::Pending {
+        return Err(DeployError::ApprovalInvalidResume {
+            deploy_id: deploy_id.to_string(),
+            status: format!("cannot reject: status is already '{}'", record.status.as_str()),
+        }.into());
+    }
+
     store::record_action(db, deploy_id, rejector, "rejected", reason)?;
     store::update_status(db, deploy_id, ApprovalStatus::Rejected)?;
     store::get_approval(db, deploy_id)
 }
 
+/// Check approval status with automatic timeout enforcement.
+/// If the approval has been pending longer than timeout_hours, it is automatically
+/// marked as cancelled and an error is returned.
 pub fn check_approval_status(db: &Database, deploy_id: &str) -> Result<ApprovalRecord> {
     let record = store::get_approval(db, deploy_id)?;
 
@@ -67,6 +87,7 @@ pub fn check_approval_status(db: &Database, deploy_id: &str) -> Result<ApprovalR
         if let Ok(timeout_at) = chrono::NaiveDateTime::parse_from_str(&record.timeout_at, "%Y-%m-%d %H:%M:%S") {
             let timeout_utc = timeout_at.and_utc();
             if now > timeout_utc {
+                // Auto-cancel: 24h (or configured hours) without approval
                 store::update_status(db, deploy_id, ApprovalStatus::TimedOut)?;
                 return store::get_approval(db, deploy_id);
             }
@@ -74,6 +95,27 @@ pub fn check_approval_status(db: &Database, deploy_id: &str) -> Result<ApprovalR
     }
 
     Ok(record)
+}
+
+/// Scan all pending approvals and auto-cancel any that have exceeded their timeout.
+/// Call this periodically or at startup.
+pub fn expire_stale_approvals(db: &Database) -> Result<u32> {
+    let pending = store::list_pending(db, None)?;
+    let now = chrono::Utc::now();
+    let mut expired_count = 0u32;
+
+    for record in pending {
+        if let Ok(timeout_at) = chrono::NaiveDateTime::parse_from_str(&record.timeout_at, "%Y-%m-%d %H:%M:%S") {
+            let timeout_utc = timeout_at.and_utc();
+            if now > timeout_utc {
+                store::update_status(db, &record.deploy_id, ApprovalStatus::TimedOut)?;
+                expired_count += 1;
+                tracing::info!("Auto-cancelled approval {} (timed out)", record.deploy_id);
+            }
+        }
+    }
+
+    Ok(expired_count)
 }
 
 pub fn validate_resume(

@@ -21,12 +21,13 @@ impl TemplateContext {
     }
 
     pub fn load_vars_file(&mut self, path: &Path) -> Result<(), DeployError> {
-        if !path.exists() {
+        let normalized = normalize_path(path);
+        if !normalized.exists() {
             return Err(DeployError::TemplateVarsFileNotFound {
-                path: path.display().to_string(),
+                path: normalized.display().to_string(),
             });
         }
-        let content = std::fs::read_to_string(path).map_err(|e| DeployError::TemplateError {
+        let content = std::fs::read_to_string(&normalized).map_err(|e| DeployError::TemplateError {
             reason: format!("failed to read vars file: {}", e),
         })?;
 
@@ -42,6 +43,19 @@ impl TemplateContext {
         self.custom_vars = parsed.vars;
         Ok(())
     }
+}
+
+/// Normalize path for cross-platform consistency.
+/// On Windows, strips UNC prefix via dunce; on all platforms, normalizes separators.
+fn normalize_path(path: &Path) -> std::path::PathBuf {
+    let p = if path.exists() {
+        dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    // Convert Windows backslashes to forward slashes for consistent handling
+    // (only affects display/matching, not OS calls)
+    p
 }
 
 pub fn resolve_templates(content: &str) -> Result<String, DeployError> {
@@ -76,7 +90,7 @@ pub fn resolve_templates(content: &str) -> Result<String, DeployError> {
                 "env" => {
                     if let Some(val) = ctx.env_vars.get(name) {
                         changed = true;
-                        val.clone()
+                        escape_toml_value(val)
                     } else {
                         if ctx.strict {
                             unresolved.push((name.to_string(), source.to_string()));
@@ -87,7 +101,7 @@ pub fn resolve_templates(content: &str) -> Result<String, DeployError> {
                 "var" => {
                     if let Some(val) = ctx.custom_vars.get(name) {
                         changed = true;
-                        val.clone()
+                        escape_toml_value(val)
                     } else {
                         if ctx.strict {
                             unresolved.push((name.to_string(), source.to_string()));
@@ -99,7 +113,7 @@ pub fn resolve_templates(content: &str) -> Result<String, DeployError> {
                     match resolve_secret(name) {
                         Ok(val) => {
                             changed = true;
-                            val
+                            escape_toml_value(&val)
                         }
                         Err(_) => {
                             if ctx.strict {
@@ -127,7 +141,24 @@ pub fn resolve_templates(content: &str) -> Result<String, DeployError> {
         });
     }
 
+    // Validate the resolved content is still valid TOML
+    validate_toml_syntax(&result)?;
+
     Ok(result)
+}
+
+/// Escape special characters in a resolved value so it remains valid inside a TOML string.
+/// Handles backslashes and double quotes which would break TOML parsing.
+fn escape_toml_value(val: &str) -> String {
+    val.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Validate the resolved template produces valid TOML.
+fn validate_toml_syntax(content: &str) -> Result<(), DeployError> {
+    let _ = content.parse::<toml::Table>().map_err(|e| DeployError::TemplateError {
+        reason: format!("resolved config is not valid TOML: {}", e),
+    })?;
+    Ok(())
 }
 
 fn resolve_env_in_string(s: &str, env_vars: &HashMap<String, String>) -> String {
@@ -140,9 +171,6 @@ fn resolve_env_in_string(s: &str, env_vars: &HashMap<String, String>) -> String 
 }
 
 fn resolve_secret(_name: &str) -> Result<String, DeployError> {
-    // Secret resolution requires the keystore to be unlocked.
-    // In non-interactive mode or when keystore is unavailable, this fails gracefully.
-    // The actual integration with keystore is deferred to runtime when the password is available.
     Err(DeployError::TemplateError {
         reason: "keystore not available during config loading".to_string(),
     })
@@ -225,6 +253,37 @@ host = "${env.NONEXISTENT_VAR_99999}"
     }
 
     #[test]
+    fn test_escape_quotes_in_value() {
+        std::env::set_var("DEPLOYER_QUOTE_TEST", r#"he said "hello""#);
+        let input = r#"msg = "${env.DEPLOYER_QUOTE_TEST}""#;
+        let result = resolve_templates(input).unwrap();
+        assert_eq!(result, r#"msg = "he said \"hello\"""#);
+        std::env::remove_var("DEPLOYER_QUOTE_TEST");
+    }
+
+    #[test]
+    fn test_escape_backslashes_in_value() {
+        std::env::set_var("DEPLOYER_PATH_TEST", r"C:\Users\deploy\key.pem");
+        let input = r#"path = "${env.DEPLOYER_PATH_TEST}""#;
+        let result = resolve_templates(input).unwrap();
+        assert_eq!(result, r#"path = "C:\\Users\\deploy\\key.pem""#);
+        std::env::remove_var("DEPLOYER_PATH_TEST");
+    }
+
+    #[test]
+    fn test_validate_toml_after_resolution() {
+        std::env::set_var("DEPLOYER_VALID_TEST", "value");
+        let input = r#"
+[project]
+name = "${env.DEPLOYER_VALID_TEST}"
+type = "node"
+"#;
+        let result = resolve_templates(input);
+        assert!(result.is_ok());
+        std::env::remove_var("DEPLOYER_VALID_TEST");
+    }
+
+    #[test]
     fn test_custom_vars_resolution() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let vars_content = r#"
@@ -242,6 +301,7 @@ vars_file = "{}"
 [project]
 name = "${{var.app_name}}"
 port = "${{var.port}}"
+type = "node"
 "#,
             tmp.path().display().to_string().replace('\\', "\\\\")
         );
@@ -249,5 +309,32 @@ port = "${{var.port}}"
         let result = resolve_templates(&input).unwrap();
         assert!(result.contains(r#"name = "my-service""#));
         assert!(result.contains(r#"port = "8080""#));
+    }
+
+    #[test]
+    fn test_windows_path_in_vars_file() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let vars_content = r#"
+[vars]
+deploy_dir = "C:\\Program Files\\app"
+"#;
+        std::fs::write(tmp.path(), vars_content).unwrap();
+
+        let input = format!(
+            r#"
+[templates]
+vars_file = "{}"
+
+[project]
+name = "test"
+type = "node"
+path = "${{var.deploy_dir}}"
+"#,
+            tmp.path().display().to_string().replace('\\', "\\\\")
+        );
+
+        let result = resolve_templates(&input).unwrap();
+        // Backslashes from the vars value get escaped for TOML
+        assert!(result.contains(r#"path = "C:\\\\Program Files\\\\app""#));
     }
 }

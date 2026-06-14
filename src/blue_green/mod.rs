@@ -7,7 +7,7 @@ use crate::db::Database;
 use crate::errors::DeployError;
 use crate::remote;
 
-use state::{BlueGreenState, Environment};
+use state::{BlueGreenState, Environment, SwitchPhase};
 
 pub async fn run_blue_green_deploy(
     config: &crate::config::Config,
@@ -16,6 +16,16 @@ pub async fn run_blue_green_deploy(
     db: &Database,
 ) -> Result<()> {
     let state = state::load_state(db, &config.project.name)?;
+
+    if state.switch_phase != SwitchPhase::Stable {
+        return Err(DeployError::BlueGreenStateCorrupted {
+            reason: format!(
+                "previous switch did not complete (phase={}). Run `deployer blue-green-status` and resolve manually.",
+                state.switch_phase.as_str()
+            ),
+        }.into());
+    }
+
     let inactive_env = state.active_env.opposite();
 
     let target_server_name = match inactive_env {
@@ -59,8 +69,6 @@ pub async fn run_blue_green_deploy(
             active_server_name
         ))?;
 
-    tracing::info!("Switching traffic: {} -> {}", state.active_env.as_str(), inactive_env.as_str());
-
     let switch_cmd = &bg_config.switch_script;
     if switch_cmd.is_empty() {
         return Err(DeployError::BlueGreenSwitchFailed {
@@ -68,18 +76,34 @@ pub async fn run_blue_green_deploy(
         }.into());
     }
 
-    match remote::exec::remote_exec(active_server, switch_cmd).await {
-        Ok(_) => {
-            state::save_state(db, &config.project.name, &inactive_env)?;
-            tracing::info!("Traffic switched to {}", inactive_env.as_str());
-            Ok(())
-        }
-        Err(e) => {
-            Err(DeployError::BlueGreenSwitchFailed {
-                reason: format!("switch script failed: {}", e),
-            }.into())
-        }
+    // Persist intent BEFORE executing switch - crash recovery can detect incomplete switch
+    state::save_state(db, &config.project.name, &inactive_env)?;
+    state::mark_switching(db, &config.project.name)?;
+
+    tracing::info!("Switching traffic: {} -> {}", state.active_env.as_str(), inactive_env.as_str());
+
+    if let Err(e) = remote::exec::remote_exec(active_server, switch_cmd).await {
+        // Rollback state on switch failure
+        state::save_state(db, &config.project.name, &state.active_env)?;
+        return Err(DeployError::BlueGreenSwitchFailed {
+            reason: format!("switch script failed: {}", e),
+        }.into());
     }
+
+    // Drain old connections from the previously-active environment
+    state::mark_draining(db, &config.project.name)?;
+    let drain_cmd = format!(
+        "ss -tnp state established | grep -v ':{port}' || true; sleep 1; ss -K dst {host} || true",
+        port = server.port,
+        host = active_server.host,
+    );
+    let _ = remote::exec::remote_exec_no_fail(active_server, &drain_cmd).await;
+
+    // Mark stable after drain completes
+    state::save_state(db, &config.project.name, &inactive_env)?;
+    tracing::info!("Traffic switched to {}, old connections drained", inactive_env.as_str());
+
+    Ok(())
 }
 
 pub fn get_status(db: &Database, project_name: &str) -> Result<BlueGreenState> {

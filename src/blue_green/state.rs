@@ -8,6 +8,31 @@ pub enum Environment {
     Green,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum SwitchPhase {
+    Stable,
+    Switching,
+    Draining,
+}
+
+impl SwitchPhase {
+    pub fn as_str(&self) -> &str {
+        match self {
+            SwitchPhase::Stable => "stable",
+            SwitchPhase::Switching => "switching",
+            SwitchPhase::Draining => "draining",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "switching" => SwitchPhase::Switching,
+            "draining" => SwitchPhase::Draining,
+            _ => SwitchPhase::Stable,
+        }
+    }
+}
+
 impl Environment {
     pub fn opposite(&self) -> Self {
         match self {
@@ -35,6 +60,7 @@ impl Environment {
 pub struct BlueGreenState {
     pub project_name: String,
     pub active_env: Environment,
+    pub switch_phase: SwitchPhase,
     pub last_switch_at: Option<String>,
     pub last_deploy_id: Option<String>,
 }
@@ -42,7 +68,7 @@ pub struct BlueGreenState {
 pub fn load_state(db: &Database, project_name: &str) -> Result<BlueGreenState> {
     let conn = db.conn();
     let result = conn.query_row(
-        "SELECT active_env, last_switch_at, last_deploy_id FROM blue_green_state WHERE project_name = ?1",
+        "SELECT active_env, last_switch_at, last_deploy_id, switch_phase FROM blue_green_state WHERE project_name = ?1",
         rusqlite::params![project_name],
         |row| {
             Ok(BlueGreenState {
@@ -50,6 +76,7 @@ pub fn load_state(db: &Database, project_name: &str) -> Result<BlueGreenState> {
                 active_env: Environment::from_str(&row.get::<_, String>(0)?),
                 last_switch_at: row.get(1)?,
                 last_deploy_id: row.get(2)?,
+                switch_phase: SwitchPhase::from_str(&row.get::<_, String>(3).unwrap_or_default()),
             })
         },
     );
@@ -60,6 +87,7 @@ pub fn load_state(db: &Database, project_name: &str) -> Result<BlueGreenState> {
             Ok(BlueGreenState {
                 project_name: project_name.to_string(),
                 active_env: Environment::Blue,
+                switch_phase: SwitchPhase::Stable,
                 last_switch_at: None,
                 last_deploy_id: None,
             })
@@ -73,13 +101,33 @@ pub fn load_state(db: &Database, project_name: &str) -> Result<BlueGreenState> {
 pub fn save_state(db: &Database, project_name: &str, new_active: &Environment) -> Result<()> {
     let conn = db.conn();
     conn.execute(
-        "INSERT INTO blue_green_state (project_name, active_env, last_switch_at)
-         VALUES (?1, ?2, datetime('now'))
+        "INSERT INTO blue_green_state (project_name, active_env, switch_phase, last_switch_at)
+         VALUES (?1, ?2, 'stable', datetime('now'))
          ON CONFLICT(project_name) DO UPDATE SET
             active_env = ?2,
+            switch_phase = 'stable',
             last_switch_at = datetime('now'),
             updated_at = datetime('now')",
         rusqlite::params![project_name, new_active.as_str()],
     )?;
     Ok(())
 }
+
+pub fn mark_switching(db: &Database, project_name: &str) -> Result<()> {
+    let conn = db.conn();
+    conn.execute(
+        "UPDATE blue_green_state SET switch_phase = 'switching', updated_at = datetime('now') WHERE project_name = ?1",
+        rusqlite::params![project_name],
+    )?;
+    Ok(())
+}
+
+pub fn mark_draining(db: &Database, project_name: &str) -> Result<()> {
+    let conn = db.conn();
+    conn.execute(
+        "UPDATE blue_green_state SET switch_phase = 'draining', updated_at = datetime('now') WHERE project_name = ?1",
+        rusqlite::params![project_name],
+    )?;
+    Ok(())
+}
+
